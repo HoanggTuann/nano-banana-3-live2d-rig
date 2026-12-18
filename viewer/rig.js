@@ -1,4 +1,5 @@
 import { Live2DEngine, Spring1D } from './engine.js';
+import { faceState, initFaceTracker, startWebcam, stopWebcam, updateFaceTracking } from './face_tracker.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -177,11 +178,34 @@ async function main() {
   let activeMotion = null;
   let motionTime = 0;
   let manualOverride = false;
+  let useWebcam = false;
   let thinkingTimer = 487.0;
   let thoughtAlpha = 0.0;
   let splitBannerAlpha = 0.0;
   let camTarget = { zoom: 1.72, panX: -0.05, panY: -0.60 };
   let camSmooth = false;
+
+  // Webcam face tracking button binding
+  const btnWebcam = document.getElementById('btn-webcam');
+  const videoEl = document.getElementById('webcam-video');
+  if (btnWebcam && videoEl) {
+    btnWebcam.addEventListener('click', async () => {
+      if (!useWebcam) {
+        btnWebcam.textContent = 'Đang bật cam...';
+        await initFaceTracker(videoEl);
+        await startWebcam();
+        useWebcam = true;
+        manualOverride = false;
+        btnWebcam.classList.add('active');
+        btnWebcam.textContent = 'Tắt Face Tracking';
+      } else {
+        stopWebcam();
+        useWebcam = false;
+        btnWebcam.classList.remove('active');
+        btnWebcam.textContent = 'Bật Face Tracking';
+      }
+    });
+  }
 
   // Second-order spring-damper physics chains
   const sp = {
@@ -420,6 +444,10 @@ async function main() {
   function stepSimulation(dt) {
     simTime += dt;
 
+    if (useWebcam) {
+      updateFaceTracking(performance.now());
+    }
+
     // Smoothly approach explode target & camera target (deterministic on simTime!)
     engine.explodeT = lerp(engine.explodeT, state.explodeTarget, 1 - Math.exp(-dt * 5.2));
     if (Math.abs(engine.explodeT - state.explodeTarget) < 0.001) {
@@ -444,9 +472,9 @@ async function main() {
     splitBanner.style.transform = `translateX(-50%) translateY(${((1 - splitBannerAlpha) * 14).toFixed(1)}px)`;
 
     // Idle micro life motion (subtle organic drift)
-    const idleHeadX = Math.sin(simTime * 0.72) * 1.6 + Math.sin(simTime * 0.31) * 0.9;
-    const idleHeadY = Math.sin(simTime * 0.53 + 1.1) * 1.1;
-    const idleHeadZ = Math.sin(simTime * 0.61 + 0.5) * 1.2;
+    const idleHeadX = useWebcam ? 0 : Math.sin(simTime * 0.72) * 1.6 + Math.sin(simTime * 0.31) * 0.9;
+    const idleHeadY = useWebcam ? 0 : Math.sin(simTime * 0.53 + 1.1) * 1.1;
+    const idleHeadZ = useWebcam ? 0 : Math.sin(simTime * 0.61 + 0.5) * 1.2;
     const breathPhase = toggles.breathing ? (0.5 + 0.5 * Math.sin(simTime * 2.15)) : state.breath;
     if (toggles.breathing) {
       state.breath = breathPhase;
@@ -496,7 +524,7 @@ async function main() {
     }
 
     // Auto blink (crisp asymmetric anime blink: brisk shut, gentle smooth open!)
-    if (toggles.autoBlink && activeExpr !== 'sleepy') {
+    if (!useWebcam && toggles.autoBlink && activeExpr !== 'sleepy') {
       blinkCountdown -= dt;
       if (blinkCountdown <= 0 && blinkPhase === 0) {
         blinkPhase = 0.001;
@@ -520,14 +548,23 @@ async function main() {
       blinkValue = 1.0;
     }
 
-    // Interpolate state toward targets (pointer or expression + motion)
+    // Interpolate state toward targets (webcam / pointer or expression + motion)
     const rate = 1 - Math.exp(-dt * 9.0);
     if (!manualOverride) {
-      const dstHeadX = (pointerTarget ? pointerTarget.headX : target.headX) + idleHeadX + mHeadX;
-      const dstHeadY = (pointerTarget ? pointerTarget.headY : target.headY) + idleHeadY + mHeadY;
-      const dstHeadZ = (pointerTarget ? pointerTarget.headZ : target.headZ) + idleHeadZ + mHeadZ;
-      const dstGazeX = (pointerTarget ? pointerTarget.gazeX : target.gazeX) + thinkGazeX;
-      const dstGazeY = (pointerTarget ? pointerTarget.gazeY : target.gazeY) + thinkGazeY;
+      const baseHeadX = useWebcam ? faceState.headX : (pointerTarget ? pointerTarget.headX : target.headX);
+      const baseHeadY = useWebcam ? faceState.headY : (pointerTarget ? pointerTarget.headY : target.headY);
+      const baseHeadZ = useWebcam ? faceState.headZ : (pointerTarget ? pointerTarget.headZ : target.headZ);
+      const baseGazeX = useWebcam ? faceState.gazeX : (pointerTarget ? pointerTarget.gazeX : target.gazeX);
+      const baseGazeY = useWebcam ? faceState.gazeY : (pointerTarget ? pointerTarget.gazeY : target.gazeY);
+      const baseEyeL = useWebcam ? faceState.eyeL : target.eyeL * blinkValue;
+      const baseEyeR = useWebcam ? faceState.eyeR : target.eyeR * (activeExpr === 'wink' ? 1.0 : blinkValue);
+      const baseMouth = useWebcam ? Math.max(faceState.mouth, mMouth) : Math.max(target.mouth, mMouth);
+
+      const dstHeadX = baseHeadX + idleHeadX + mHeadX;
+      const dstHeadY = baseHeadY + idleHeadY + mHeadY;
+      const dstHeadZ = baseHeadZ + idleHeadZ + mHeadZ;
+      const dstGazeX = baseGazeX + thinkGazeX;
+      const dstGazeY = baseGazeY + thinkGazeY;
       const dstBodyX = (pointerTarget ? pointerTarget.bodyX : target.bodyX) + mBodyX + dstHeadX * 0.16;
       const dstBodyZ = (pointerTarget ? pointerTarget.bodyZ : target.bodyZ) + mBodyZ + dstHeadZ * 0.22;
 
@@ -540,11 +577,11 @@ async function main() {
       state.bodyZ = lerp(state.bodyZ, clamp(dstBodyZ, -12, 12), rate * 0.7);
       state.brow = lerp(state.brow, target.brow, rate);
       state.blush = lerp(state.blush, target.blush, rate);
-      state.mouth = lerp(state.mouth, Math.max(target.mouth, mMouth), 1 - Math.exp(-dt * 18));
+      state.mouth = lerp(state.mouth, baseMouth, 1 - Math.exp(-dt * 18));
       // Tight responsive eye tracking during blink so mid-blink crossfade never ghosts!
       const eyeTrack = 1 - Math.exp(-dt * (blinkPhase > 0 ? 44 : 18));
-      state.eyeL = lerp(state.eyeL, target.eyeL * blinkValue, eyeTrack);
-      state.eyeR = lerp(state.eyeR, target.eyeR * (activeExpr === 'wink' ? 1.0 : blinkValue), eyeTrack);
+      state.eyeL = lerp(state.eyeL, baseEyeL, eyeTrack);
+      state.eyeR = lerp(state.eyeR, baseEyeR, eyeTrack);
       state.earDrop = lerp(state.earDrop, target.earDrop, rate);
       state.mouthPout = lerp(state.mouthPout, target.mouthPout, rate * 1.4);
       state.mouthSurp = lerp(state.mouthSurp, target.mouthSurp, rate * 1.4);
@@ -633,13 +670,11 @@ async function main() {
     const tailLayer = engine.layerMap.get('whale_tail');
     if (tailLayer) {
       tailLayer.deform((bx, by, lu, lv, cx, cy, out) => {
-        // Distance outward along tail from root pivot (toward viewer right/up)
         const dx = bx - tailPivot[0];
         const dy = by - tailPivot[1];
         const dist = clamp(Math.hypot(dx, dy) / 0.58, 0, 1.3);
         const angle = tailBaseA * dist + tailTipA * dist * dist * 0.65;
         let [tx, ty] = rotateAround(bx, by, tailPivot[0], tailPivot[1], angle);
-        // Subtle counter-parallax behind body
         tx -= sinX * 0.022;
         [tx, ty] = transformBody(tx, ty);
         out[0] = tx; out[1] = ty;
@@ -650,16 +685,13 @@ async function main() {
     const backHairLayer = engine.layerMap.get('back_hair');
     if (backHairLayer) {
       backHairLayer.deform((bx, by, lu, lv, cx, cy, out) => {
-        // Weight increases downward from crown (lv=0) to hair tips (lv=1)
         const w1 = lv * lv;
         const w2 = lv * lv * lv;
         const wave = Math.sin(lv * 4.2 - simTime * 2.6) * 0.008 * Math.abs(effWind) * lv;
         let x = bx + (backS * w1 + (backTip - backS) * w2 + wave) * 0.42;
         let y = by + Math.abs(backS) * w1 * 0.04;
-        // Follow head roll gently at top, lag toward bottom
         const topFollow = clamp(1.0 - lv * 0.72, 0.15, 1.0);
         let [hx, hy] = transformHead(x, y, -1.25 * topFollow);
-        // Blend bottom tips slightly toward body transform so hair stays anchored nicely
         const [btx, bty] = transformBody(x - sinX * 0.045, y);
         out[0] = lerp(btx, hx, topFollow);
         out[1] = lerp(bty, hy, topFollow);
@@ -670,19 +702,14 @@ async function main() {
     const bodyLayer = engine.layerMap.get('body');
     if (bodyLayer) {
       bodyLayer.deform((bx, by, lu, lv, cx, cy, out) => {
-        // Breathing expands upper chest/shoulders subtly
         const chestBand = Math.exp(-Math.pow((lv - 0.34) / 0.22, 2));
         const skirtWeight = smoothstep(0.45, 1.0, lv);
         let x = bx;
         let y = by;
-        // Chest vertical lift + subtle outward puff on inhale
         y += chestBand * (breathShift * 1.25 + chestBounce * 0.022);
         x += (lu - 0.5) * chestBand * (breathShift * 0.6);
-        // Slight 2.5D torso twist with Body X
         x += sinX * 0.015 * (1 - skirtWeight);
-        // Skirt soft pendulum sway from body motion + wind
         x += skirtWeight * skirtWeight * (backS * 0.14 + effWind * 0.025);
-        // Neck top stretches gently to stay seamlessly under moving chin
         const neckBand = 1.0 - smoothstep(0.0, 0.16, lv);
         x += neckBand * sinX * 0.016;
         const [tx, ty] = transformBody(x, y);
@@ -690,15 +717,13 @@ async function main() {
       });
     }
 
-    // 4. Whale-Fin Ears (Left & Right — independent pivot droop/perk + 2.5D foreshortening!)
+    // 4. Whale-Fin Ears (Left & Right)
     const earL = engine.layerMap.get('ear_left');
     if (earL) {
       earL.deform((bx, by, lu, lv, cx, cy, out) => {
         const dist = clamp(Math.hypot(bx - earLPivot[0], by - earLPivot[1]) / 0.22, 0, 1.2);
-        // Positive earDrop perks ear up (rotates clockwise on left = -angle), negative droops down
         const ang = -earLSpring * (0.7 + 0.5 * dist);
         let [ex, ey] = rotateAround(bx, by, earLPivot[0], earLPivot[1], ang);
-        // Foreshorten left ear slightly when turning left, extend when turning right
         const scaleX = 1.0 + sinX * 0.22;
         ex = earLPivot[0] + (ex - earLPivot[0]) * scaleX;
         const [hx, hy] = transformHead(ex, ey, -0.30);
@@ -729,19 +754,14 @@ async function main() {
       });
     }
 
-    // Helper: 2.5D cylindrical face surface warp (center shifts more than outer cheeks!)
     function faceSurfaceOffset(bx, by) {
       const nu = clamp((bx - headCenter[0]) / (faceW * 0.52), -1.2, 1.2);
       const nv = clamp((by - headCenter[1]) / (faceH * 0.52), -1.2, 1.2);
       const cosU = Math.cos(clamp(nu, -1, 1) * Math.PI * 0.5);
       const cosV = Math.cos(clamp(nv, -1, 1) * Math.PI * 0.5);
-      // Keep the skin's depth gradient shallow at the silhouette; yaw and
-      // pitch gradients add together at the diagonal extremes.
       const depth = lerp(0.35, cosU * cosV, 0.45);
-      // Cylindrical 3D surface turn!
       const dx = sinX * (0.048 * depth + 0.012);
       const dy = sinY * (0.038 * depth + 0.008) - Math.abs(sinX) * 0.005 * (1 - cosU);
-      // Slight jaw/cheek squeeze on far side
       const farCompress = 1.0 - 0.06 * sinX * nu;
       return [
         headCenter[0] + (bx - headCenter[0]) * farCompress + dx,
@@ -755,12 +775,11 @@ async function main() {
       return (x, y) => transformHead(x + dx, y + dy, depth);
     }
 
-    // 6. Face Base (Clean skin head with subtle cheek puff on Pout + blush shader!)
+    // 6. Face Base
     const faceBase = engine.layerMap.get('face_base');
     if (faceBase) {
       faceBase.deform((bx, by, lu, lv, cx, cy, out) => {
         let px = bx, py = by;
-        // Subtle adorable cheek puff when pouting!
         if (state.mouthPout > 0.01) {
           const cheekY = Math.exp(-Math.pow((lv - 0.74) / 0.15, 2));
           const sideOut = (lu - 0.5) * 2.0;
@@ -772,20 +791,13 @@ async function main() {
       });
     }
 
-    // Helper for eyes (Left = viewer's left, Right = viewer's right)
-    // Project each socket once. Bending the iris over the cheek's depth
-    // gradient stretches one pupil and pinches the other during yaw.
     function deformEyeGroup(side, center, openAmt, lashDropExact) {
-      const sideSign = side === 'L' ? -1 : 1; // -1 = viewer left, +1 = viewer right
-      // Far eye foreshortens subtly when head turns!
+      const sideSign = side === 'L' ? -1 : 1;
       const eyeScaleX = 1.0 - clamp(sideSign * sinX, -0.5, 0.5) * 0.08;
       const projectEye = featureProjection(center, 0.19);
       const squashY = clamp(openAmt, 0.06, 1.12);
-      // Lower eyelid stays anchored; upper eyelid descends smoothly to meet eye_closed at openAmt ≈ 0.14!
       const lowerAnchorY = center[1] - 0.017;
-      // Subtle gaze-to-eyelid coupling (looking up nudges lid up, looking down relaxes lid slightly!)
       const gazeLidShift = clamp(state.gazeY, -1, 1) * 0.0022 * smoothstep(0.25, 0.90, squashY);
-      // Calibrated pixel-exact descent so eye_lash lands squarely on top of eye_closed during blink/wink!
       const closeFrac = clamp((1.0 - squashY) / 0.84, 0.0, 1.08);
       const widenLift = Math.max(0.0, squashY - 1.0) * 0.024;
       const upperDrop = closeFrac * (lashDropExact + 0.0055) - widenLift - gazeLidShift;
@@ -803,21 +815,18 @@ async function main() {
 
       const iris = engine.layerMap.get(side === 'L' ? 'eye_left_iris' : 'eye_right_iris');
       if (iris) {
-        // Comfortable anatomical gaze range (never clips harshly against corner stencil!)
         const gx = state.gazeX * 0.0075;
         const gy = state.gazeY * 0.0072;
         const pScale = state.pupilScale;
         iris.deform((bx, by, lu, lv, cx, cy, out) => {
           let ex = center[0] + (bx - center[0]) * eyeScaleX * pScale + gx;
           let ey = center[1] + (by - center[1]) * pScale + gy;
-          // Gentle downward follow only when eyelid presses down on iris
           if (squashY < 0.95) ey -= (0.95 - squashY) * 0.004;
           const [hx, hy] = projectEye(ex, ey);
           out[0] = hx; out[1] = hy;
         });
       }
 
-      // Smooth curved skin-matched upper eyelid cover glued right above upper lash
       const lidSkin = engine.layerMap.get(side === 'L' ? 'eye_left_lid' : 'eye_right_lid');
       if (lidSkin) {
         lidSkin.deform((bx, by, lu, lv, cx, cy, out) => {
@@ -832,7 +841,6 @@ async function main() {
       if (lashOpen) {
         lashOpen.deform((bx, by, lu, lv, cx, cy, out) => {
           let ex = center[0] + (bx - center[0]) * eyeScaleX;
-          // Subtle arch softening on half-lidded expressions
           const flatten = clamp(1.0 - squashY, 0, 0.45) * Math.sin(lu * Math.PI) * 0.0035;
           let ey = by - upperDrop - flatten;
           const [hx, hy] = projectEye(ex, ey);
@@ -842,7 +850,6 @@ async function main() {
 
       const eyeClosed = engine.layerMap.get(side === 'L' ? 'eye_left_closed' : 'eye_right_closed');
       if (eyeClosed) {
-        // Tiny gentle settle when eye reaches full shut so smile-closed eyes feel soft & alive
         const shutSettle = (1.0 - clamp(openAmt / 0.16, 0.0, 1.0)) * 0.0016;
         eyeClosed.deform((bx, by, lu, lv, cx, cy, out) => {
           let ex = center[0] + (bx - center[0]) * eyeScaleX;
@@ -856,7 +863,6 @@ async function main() {
     deformEyeGroup('L', eyeLCenter, state.eyeL, eyeLLashDrop);
     deformEyeGroup('R', eyeRCenter, state.eyeR, eyeRLashDrop);
 
-    // Eyebrows (Left & Right — true Live2D 3-param height/angle/arch + skull-locked zDepth = 0.22!)
     for (const [id, sign] of [['brow_left', -1], ['brow_right', 1]]) {
       const browLayer = engine.layerMap.get(id);
       if (!browLayer) continue;
@@ -865,22 +871,17 @@ async function main() {
       const cx0 = bCenter[0];
       const cy0 = bCenter[1];
       const myEye = sign < 0 ? state.eyeL : state.eyeR;
-      // Foreshorten far eyebrow in sync with far eye on head turns!
       const browScaleX = 1.0 - clamp(sign * sinX, -0.5, 0.5) * 0.14;
-      // Gentle thinking skepticism asymmetry (subtle & cute, never crashing into lash!)
       const asymShift = state.browAsym * (sign < 0 ? -0.0045 : 0.0065);
       const asymTilt = state.browAsym * (sign < 0 ? -0.065 : 0.055);
-      // Natural eyelid-to-brow coupling on blink / wink / sleepy!
       const blinkFollow = -(1.0 - clamp(myEye, 0.0, 1.0)) * 0.0034;
       const winkRelax = (sign > 0 && state.eyeR < 0.3 && state.eyeL > 0.7) ? -0.0030 : 0.0;
 
       const yOff = state.brow * 0.0115 + asymShift + blinkFollow + winkRelax;
-      // WebGL +Y UP: -sign * browAng gives angry `\ /` when browAng < 0, shy `/ \` when browAng > 0, and stays level on surprised/wink!
       const ang = -sign * state.browAng * 0.155 + asymTilt;
       const archAmp = state.browArch * 0.0065 + state.browAsym * (sign < 0 ? -0.0018 : 0.0024);
 
       browLayer.deform((bx, by, lu, lv, cx, cy, out) => {
-        // Organic curved eyebrow bending along lu (real Live2D ParamBrowForm!)
         const arch = Math.sin(lu * Math.PI) * archAmp;
         const sx = cx0 + (bx - cx0) * browScaleX;
         const sy = by + yOff + arch;
@@ -890,7 +891,6 @@ async function main() {
       });
     }
 
-    // Mouths: Normal Closed Smile, Tsundere Pout ('へ'), Happy Open Talk/Wink, Surprised 'o'!
     const mouthClosed = engine.layerMap.get('mouth_closed');
     if (mouthClosed) {
       mouthClosed.deform((bx, by, lu, lv, cx, cy, out) => {
@@ -931,7 +931,7 @@ async function main() {
       });
     }
 
-    // 7. Front Hair Bangs & Side Locks (Balanced 2.5D parallax OVER face + pendulum hair sway!)
+    // 7. Front Hair Bangs & Side Locks
     const frontHair = engine.layerMap.get('front_hair');
     if (frontHair) {
       frontHair.deform((bx, by, lu, lv, cx, cy, out) => {
@@ -951,14 +951,13 @@ async function main() {
 
         let x = bx + dx;
         let y = by + dy;
-        // Balanced bangs depth over skull (0.56 center / 0.34 sides) for crisp natural parallax without detaching!
         const zDepth = 0.56 * centerMask + 0.34 * (1 - centerMask);
         const [hx, hy] = transformHead(x, y, zDepth);
         out[0] = hx; out[1] = hy;
       });
     }
 
-    // 8. Curved Ahoge (Topmost crown spring bounce — adorable DeepSeek signature!)
+    // 8. Curved Ahoge
     const ahoge = engine.layerMap.get('ahoge');
     if (ahoge) {
       ahoge.deform((bx, by, lu, lv, cx, cy, out) => {
@@ -970,17 +969,14 @@ async function main() {
       });
     }
 
-    // Build ordered draw list with crisp zero-ghost blink, mouth & delicate over-bangs anime brows!
     const eyeLOpenA = smoothstep(0.10, 0.22, state.eyeL);
     const eyeLClosedA = 1.0 - smoothstep(0.08, 0.19, state.eyeL);
     const eyeROpenA = smoothstep(0.10, 0.22, state.eyeR);
     const eyeRClosedA = 1.0 - smoothstep(0.08, 0.19, state.eyeR);
 
-    // Lid skin cover only active when eye narrows slightly (< 0.97)
     const lidLA = eyeLOpenA * smoothstep(0.97, 0.86, state.eyeL);
     const lidRA = eyeROpenA * smoothstep(0.97, 0.86, state.eyeR);
 
-    // Tight zero-ghost mouth selection across 4 genuine mouth states
     const openTotal = smoothstep(0.10, 0.24, state.mouth);
     const closedTotal = 1.0 - openTotal;
     const poutW = smoothstep(0.15, 0.75, state.mouthPout);
@@ -999,29 +995,23 @@ async function main() {
       { id: 'ear_right', alpha: 1.0 },
       { id: 'maid_headdress', alpha: 1.0 },
       { id: 'face_base', alpha: 1.0, applyBlush: true, blushAmount: state.blush },
-      // Left eye (stencil-clipped iris + skin-matched upper eyelid cover + crisp upper lash!)
       { id: 'eye_left_sclera', alpha: eyeLOpenA, writeStencil: true, noBorder: true, hideWire: true },
       { id: 'eye_left_iris', alpha: eyeLOpenA, useStencil: true, noBorder: true, hideWire: true },
       { id: 'eye_left_lid', alpha: lidLA, noBorder: true, hideWire: true },
       { id: 'eye_left_lash', alpha: eyeLOpenA, noBorder: true, hideWire: true },
       { id: 'eye_left_closed', alpha: eyeLClosedA, noBorder: true, hideWire: true },
-      // Right eye (stencil-clipped iris + skin-matched upper eyelid cover + crisp upper lash!)
       { id: 'eye_right_sclera', alpha: eyeROpenA, writeStencil: true, noBorder: true, hideWire: true },
       { id: 'eye_right_iris', alpha: eyeROpenA, useStencil: true, noBorder: true, hideWire: true },
       { id: 'eye_right_lid', alpha: lidRA, noBorder: true, hideWire: true },
       { id: 'eye_right_lash', alpha: eyeROpenA, noBorder: true, hideWire: true },
       { id: 'eye_right_closed', alpha: eyeRClosedA, noBorder: true, hideWire: true },
-      // 4 Crisp Mouth States
       { id: 'mouth_closed', alpha: mouthClosedA, noBorder: true, hideWire: true },
       { id: 'mouth_pout', alpha: mouthPoutA, noBorder: true, hideWire: true },
       { id: 'mouth_open', alpha: mouthOpenA, noBorder: true, hideWire: true },
       { id: 'mouth_surprised', alpha: mouthSurpA, noBorder: true, hideWire: true },
-      // Front Hair
       { id: 'front_hair', alpha: 1.0 },
-      // Anime Eyebrows rendered softly OVER front bangs (classic Japanese VTuber Live2D readability!)
       { id: 'brow_left', alpha: 0.68, noBorder: true, hideWire: true },
       { id: 'brow_right', alpha: 0.68, noBorder: true, hideWire: true },
-      // Ahoge
       { id: 'ahoge', alpha: 1.0 },
     ];
 
@@ -1029,7 +1019,6 @@ async function main() {
     syncSlidersUI();
   }
 
-  // Expose deterministic API for QA & 60fps video choreography capture!
   window.__B27_RIG__ = {
     engine, state, target, toggles,
     setExpression, triggerMotion, resetView,
@@ -1065,7 +1054,6 @@ async function main() {
     setFpsDisplay: (fps) => { fpsValEl.textContent = String(fps); }
   };
 
-  // Main real-time RAF loop
   let loopPaused = false;
   let lastTs = performance.now();
   let fpsAccum = 0, fpsFrames = 0;
