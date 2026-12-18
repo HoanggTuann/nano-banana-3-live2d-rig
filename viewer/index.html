@@ -39,6 +39,7 @@
         <button class="pill-btn pink-active" id="btn-split">Layer Split</button>
         <button class="pill-btn" id="btn-bg">BG: Deep Sea</button>
         <button class="pill-btn" id="btn-reset-view">Reset View</button>
+        <button id="btn-webcam">Bật Face Tracking</button>
       </div>
     </div>
 
@@ -118,7 +119,10 @@
 
     <div id="loading">Loading Nano Banana 3 Live2D layers…</div>
   </div>
+  
+  <script type="module" src="./rig.js"></script>
+  <video id="webcam-video" autoplay playsinline style="display:none;"></video>
+</body>
 
-  <script type="module" src="rig.js"></script>
 </body>
 </html>
